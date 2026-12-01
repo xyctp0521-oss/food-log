@@ -56,7 +56,7 @@
   const UI = {
     page: 'page-rank',
     q: '', cat: '', sort: 'score',
-    draft: { place: null, placeIsNew: false, scores: {}, tags: [], editingId: null, dishNotes: {}, newDishes: [], photos: [] },
+    draft: { place: null, placeIsNew: false, scores: {}, tags: [], editingId: null, dishNotes: {}, dishEdits: {}, removedDishes: [], newDishes: [], photos: [] },
     openPlaceId: null
   };
 
@@ -151,8 +151,8 @@
     const s = summarize(list);
     const my = list.find(r => r.nick === Store.myNick());
 
-    // 共享菜单 + 各人逐道点评
-    const menu = (p.dishes || []).slice();
+    // 共享菜单 + 各人逐道点评（dishesOf 已过滤掉被删的菜）
+    const menu = Store.dishesOf(id);
     const legacy = menu.length ? [] : Store.legacyDishesOf(id);
     const notesMap = {};
     list.forEach(r => {
@@ -263,7 +263,7 @@
   /* ================= 记一笔 ================= */
   function resetAdd() {
     (UI.draft.photos || []).forEach(p => { if (p.url) URL.revokeObjectURL(p.url); });   // 释放预览内存
-    UI.draft = { place: null, placeIsNew: false, scores: {}, tags: [], editingId: null, dishNotes: {}, newDishes: [], photos: [] };
+    UI.draft = { place: null, placeIsNew: false, scores: {}, tags: [], editingId: null, dishNotes: {}, dishEdits: {}, removedDishes: [], newDishes: [], photos: [] };
     $('#step-pick').hidden = false;
     $('#step-newplace').hidden = true;
     $('#step-rate').hidden = true;
@@ -329,6 +329,8 @@
       tags: [],
       editingId: existing ? existing.id : null,
       dishNotes: {},
+      dishEdits: {},
+      removedDishes: [],
       newDishes: [],
       photos: []
     };
@@ -461,10 +463,17 @@
   }
 
   /* ================= 共享菜单 + 逐道评价 ================= */
+  /** 当前菜单 = 共享菜单（去掉本次要删的）+ 本次新加的；价格应用草稿里改过的值 */
   function currentMenu() {
     const p = UI.draft.place;
     const shared = (p && p.id && !UI.draft.placeIsNew) ? Store.dishesOf(p.id) : [];
-    return shared.concat(UI.draft.newDishes);
+    const rm = new Set(UI.draft.removedDishes || []);
+    const edits = UI.draft.dishEdits || {};
+    return shared.filter(d => !rm.has(d.id))
+      .concat(UI.draft.newDishes)
+      .map(d => Object.prototype.hasOwnProperty.call(edits, d.id)
+        ? Object.assign({}, d, { price: Number(edits[d.id]) || 0 })
+        : d);
   }
 
   function renderDishes() {
@@ -472,7 +481,7 @@
     if (!UI.draft.place) { box.innerHTML = ''; $('#menu-note').textContent = ''; return; }
 
     const all = currentMenu();
-    $('#menu-note').textContent = all.length ? `共 ${all.length} 道，吃过的写两句` : '还没菜单，先加几道';
+    $('#menu-note').textContent = all.length ? `共 ${all.length} 道，价格点一下就能改` : '还没菜单，先加几道';
 
     if (!all.length) {
       box.innerHTML = '<p class="dish-empty">把吃到的菜加进来，以后大家都能看到</p>';
@@ -482,11 +491,16 @@
     box.innerHTML = all.map(d => {
       const note = UI.draft.dishNotes[d.id] || '';
       const by = (d.by && d.by !== Store.myNick()) ? `<span class="dish-by">${esc(d.by)} 加的</span>` : '';
+      const price = Number(d.price) > 0 ? String(d.price) : '';
       return `<div class="dish-block" data-id="${esc(d.id)}">
         <div class="dish-head">
           <span class="dish-name">${esc(d.name)}</span>
-          ${d.price ? `<span class="dish-price">¥${d.price}</span>` : ''}
+          <label class="dish-price-edit" title="点这里改价格">
+            <span>¥</span><input type="number" class="dish-price-in" data-price="${esc(d.id)}"
+              inputmode="decimal" min="0" step="1" value="${esc(price)}" placeholder="0">
+          </label>
           ${by}
+          <button class="dish-del" data-del="${esc(d.id)}" title="删掉这道菜">✕</button>
         </div>
         <input type="text" class="dish-note" placeholder="这道菜怎么样（选填）" value="${esc(note)}">
       </div>`;
@@ -499,7 +513,40 @@
         UI.draft.dishNotes[id] = e.target.value;
       });
     });
+
+    // 改价格：只记进草稿，提交时才同步给别人；顺手刷新账单合计
+    $$('#dish-list .dish-price-in').forEach(inp => {
+      inp.addEventListener('input', e => {
+        UI.draft.dishEdits[e.target.dataset.price] = Math.max(0, Number(e.target.value) || 0);
+        updateBillHint();
+      });
+    });
+
+    $$('#dish-list .dish-del').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      removeDish(btn.dataset.del);
+    }));
+
     updateBillHint();
+  }
+
+  /** 删一道菜：本次新加的直接拿掉；共享菜单里的打墓碑，提交时同步给所有人 */
+  function removeDish(id) {
+    const i = UI.draft.newDishes.findIndex(x => x.id === id);
+    if (i >= 0) {
+      UI.draft.newDishes.splice(i, 1);
+      delete UI.draft.dishEdits[id];
+      delete UI.draft.dishNotes[id];
+      renderDishes();
+      return;
+    }
+    const d = currentMenu().find(x => x.id === id);
+    const name = d ? d.name : '这道菜';
+    if (!confirm(`删掉「${name}」？\n所有人看到的菜单里都会去掉这道菜。`)) return;
+    if (!UI.draft.removedDishes.includes(id)) UI.draft.removedDishes.push(id);
+    delete UI.draft.dishEdits[id];
+    delete UI.draft.dishNotes[id];
+    renderDishes();
   }
 
   function addNewDish() {
@@ -631,14 +678,27 @@
     try {
       const d = UI.draft;
 
-      // 1) 菜单：新店整包建，老店只把新加的菜并进去（按 id 合并，不会覆盖别人的菜）
+      // 1) 菜单：新加的菜、改过的价、删掉的菜一次提交
+      //    改过价格的新菜以草稿为准，其余保持原值
+      const priceOf = (id, fallback) => Object.prototype.hasOwnProperty.call(d.dishEdits, id)
+        ? Number(d.dishEdits[id]) || 0
+        : (Number(fallback) || 0);
+      const newDishes = d.newDishes.map(x => Object.assign({}, x, { price: priceOf(x.id, x.price) }));
+
       if (d.placeIsNew) {
-        d.place.dishes = d.newDishes.slice();
+        d.place.dishes = newDishes;
         await Store.addPlace(d.place);
         $('#add-tip').className = 'tip ok';
         $('#add-tip').textContent = `新店「${d.place.name}」已创建`;
-      } else if (d.newDishes.length) {
-        await Store.addDishes(d.place.id, d.newDishes);
+      } else {
+        const updates = Store.dishesOf(d.place.id)
+          .filter(x => Object.prototype.hasOwnProperty.call(d.dishEdits, x.id))
+          .filter(x => (Number(d.dishEdits[x.id]) || 0) !== (Number(x.price) || 0))
+          .map(x => ({ id: x.id, price: Number(d.dishEdits[x.id]) || 0 }));
+        const remove = d.removedDishes.slice();
+        if (newDishes.length || updates.length || remove.length) {
+          await Store.saveMenu(d.place.id, { add: newDishes, update: updates, remove });
+        }
       }
       const ratings = Store.myRatings().slice();
       const rec = {

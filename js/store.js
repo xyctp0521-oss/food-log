@@ -256,30 +256,71 @@
       }
     },
 
-    /** 往已有店铺的共享菜单里加菜（按菜名去重，按 id 合并） */
-    async addDishes(placeId, dishes) {
+    /**
+     * 保存共享菜单的变更：新增 / 改价 / 删除，一次提交搞定
+     * @param {string} placeId
+     * @param {{add?:Array, update?:Array, remove?:Array<string>}} patch
+     *
+     * 删除走「墓碑」：把菜品标 deleted 而不是从数组里拿掉。
+     * 因为菜单合并是「按 id 并集」，真删会被别人设备上的旧数据合并回来。
+     */
+    async saveMenu(placeId, patch) {
       const p = this.placeById(placeId);
       if (!p) throw new Error('店铺不存在');
 
-      const exist = new Set((p.dishes || []).map(x => x.name));
-      const fresh = (dishes || []).filter(d => d && d.name && !exist.has(d.name));
-      if (!fresh.length) return { ok: true, added: 0 };
+      const add = ((patch && patch.add) || []).filter(d => d && d.name);
+      const update = ((patch && patch.update) || []).filter(d => d && d.id);
+      const remove = new Set((patch && patch.remove) || []);
+      if (!add.length && !update.length && !remove.size) return { ok: true, changed: 0 };
 
-      const updated = Object.assign({}, p, {
-        dishes: mergeDishes(p.dishes || [], fresh),
-        updatedAt: nowISO()
+      const now = nowISO();
+      const updMap = new Map(update.map(d => [d.id, d]));
+      const names = new Set((p.dishes || []).filter(d => d && !d.deleted).map(d => d.name));
+
+      const dishes = (p.dishes || []).map(d => {
+        if (!d || !d.id) return d;
+        if (remove.has(d.id)) return Object.assign({}, d, { deleted: true, updatedAt: now });
+        const u = updMap.get(d.id);
+        if (u) return Object.assign({}, d, { price: Math.max(0, Number(u.price) || 0), updatedAt: now });
+        return d;
       });
+
+      let added = 0;
+      add.forEach(d => {
+        if (names.has(d.name)) return;          // 同名菜已在菜单里，别重复加
+        names.add(d.name);
+        added++;
+        dishes.push(Object.assign({}, d, {
+          price: Math.max(0, Number(d.price) || 0),
+          by: d.by || this.myNick(),
+          updatedAt: now
+        }));
+      });
+
+      const n = added + update.length + remove.size;
+      if (!n) return { ok: true, changed: 0 };
+
+      const updated = Object.assign({}, p, { dishes, updatedAt: now });
       this.places = mergePlaces(this.places, [updated]);
       this._persist();
 
-      if (!this.ready) { queuePlace(this, updated); return { queued: true, added: fresh.length }; }
+      if (!this.ready) { queuePlace(this, updated); return { queued: true, changed: n, added }; }
       try {
         await this._runOp({ type: 'place', place: updated });
-        return { ok: true, added: fresh.length };
+        return { ok: true, changed: n, added };
       } catch (e) {
         queuePlace(this, updated);
         throw e;
       }
+    },
+
+    /** 往已有店铺的共享菜单里加菜（按菜名去重，按 id 合并） */
+    async addDishes(placeId, dishes) {
+      const exist = new Set(this.dishesOf(placeId).map(x => x.name));
+      const fresh = (dishes || []).filter(d => d && d.name && !exist.has(d.name));
+      if (!fresh.length) return { ok: true, added: 0 };
+      const r = await this.saveMenu(placeId, { add: fresh });
+      return { ok: r.ok !== false, added: fresh.length, queued: r.queued };
     },
 
     async saveMyRatings(ratings) {
@@ -376,10 +417,10 @@
       return out.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
     },
     placeById(id) { return this.places.find(p => p.id === id) || null; },
-    /** 该店的共享菜单 */
+    /** 该店的共享菜单（已过滤掉被删的菜） */
     dishesOf(placeId) {
       const p = this.placeById(placeId);
-      return (p && Array.isArray(p.dishes)) ? p.dishes.slice() : [];
+      return ((p && Array.isArray(p.dishes)) ? p.dishes : []).filter(d => d && !d.deleted);
     },
     /** 旧数据兼容：菜品曾被记在各自 rating.dishes 里 */
     legacyDishesOf(placeId) {
@@ -419,11 +460,19 @@
   };
 
   /* ---------- 合并逻辑：按 id 去重，取更新时间更晚的 ---------- */
-  /** 菜单按菜品 id 并集：谁加的菜都不会被别人的提交冲掉 */
+  /** 菜单按菜品 id 并集：谁加的菜都不会被别人的提交冲掉
+   *  同一道菜被改过（带 updatedAt）时以「改得更晚的」为准，否则后提交的覆盖
+   */
   function mergeDishes(a, b) {
     const map = new Map();
-    (a || []).forEach(d => { if (d && d.id) map.set(d.id, d); });
-    (b || []).forEach(d => { if (d && d.id) map.set(d.id, d); });
+    const ts = d => String((d && d.updatedAt) || '');
+    const put = d => {
+      if (!d || !d.id) return;
+      const cur = map.get(d.id);
+      if (!cur || ts(d) >= ts(cur)) map.set(d.id, d);
+    };
+    (a || []).forEach(put);
+    (b || []).forEach(put);
     return Array.from(map.values());
   }
 

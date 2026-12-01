@@ -276,8 +276,28 @@ textarea{resize:none;line-height:1.6}
 }
 .dish-head{display:flex;align-items:baseline;gap:7px;margin-bottom:6px}
 .dish-name{font-size:14px;font-weight:700;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dish-price{font-size:12px;color:var(--ink-2);font-weight:600;flex:0 0 auto}
 .dish-by{font-size:10px;color:#B8ADA4;flex:0 0 auto}
+/* 价格可编辑：看着像标签，点一下就能改 */
+.dish-price-edit{
+  display:inline-flex;align-items:center;gap:1px;flex:0 0 auto;
+  font-size:12px;color:var(--ink-2);font-weight:600;
+  background:#FFFDFB;border:1px solid var(--line);border-radius:7px;
+  padding:1px 6px 1px 5px;
+}
+.dish-price-edit:focus-within{border-color:var(--brand);background:#fff}
+.dish-price-edit input{
+  width:46px;border:0;background:transparent;outline:none;
+  font-size:12px;font-weight:600;color:var(--ink);text-align:right;
+  padding:2px 0;-moz-appearance:textfield;
+}
+.dish-price-edit input::-webkit-outer-spin-button,
+.dish-price-edit input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.dish-price-edit input::placeholder{color:#C9BFB6;font-weight:500}
+.dish-del{
+  flex:0 0 auto;align-self:center;width:22px;height:22px;line-height:1;padding:0;
+  border:0;background:transparent;color:#C9BFB6;font-size:13px;cursor:pointer;border-radius:50%;
+}
+.dish-del:active{background:var(--brand-soft);color:var(--bad)}
 .dish-note{
   width:100%;padding:8px 10px;font-size:13px;border-radius:9px;
   border:1px solid var(--line);background:#FFFDFB;outline:none;

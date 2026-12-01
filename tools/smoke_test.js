@@ -74,6 +74,37 @@ check('无仓库配置 ready=false', Store.ready === false);
   const dump = Store.exportAll();
   check('导出含店铺与用户', Array.isArray(dump.places) && dump.places.length === 1);
 
+  console.log('[7] 共享菜单：改价 / 删除 / 墓碑不被旧数据复活');
+  const T = '2026-01-01T00:00:00Z';
+  await Store.addPlace({
+    name: '测试面馆', category: '面', dishes: [
+      { id: 'd1', name: '牛肉面', price: 18, by: '小羊', updatedAt: T },
+      { id: 'd2', name: '卤蛋', price: 3, by: '小羊', updatedAt: T }
+    ]
+  });
+  const pid = Store.places.find(p => p.name === '测试面馆').id;
+  check('初始 2 道菜', Store.dishesOf(pid).length === 2);
+
+  await Store.saveMenu(pid, { update: [{ id: 'd1', price: 22 }] });
+  check('改价 18 → 22', Store.dishesOf(pid).find(d => d.id === 'd1').price === 22);
+
+  await Store.saveMenu(pid, { remove: ['d2'] });
+  check('删除后剩 1 道', Store.dishesOf(pid).length === 1);
+  check('卤蛋已不在菜单', !Store.dishesOf(pid).some(d => d.name === '卤蛋'));
+
+  const dup = await Store.saveMenu(pid, { add: [{ id: 'd9', name: '牛肉面', price: 20 }] });
+  check('同名菜不重复加', dup.changed === 0 && Store.dishesOf(pid).length === 1);
+
+  // 模拟别人设备上的旧数据合并回来（无 updatedAt）：新价格要保住，删掉的菜不能复活
+  Store.importAll({
+    places: [{ id: pid, name: '测试面馆', dishes: [
+      { id: 'd1', name: '牛肉面', price: 18 },
+      { id: 'd2', name: '卤蛋', price: 3 }
+    ] }]
+  });
+  check('旧价格盖不掉新价格', Store.dishesOf(pid).find(d => d.id === 'd1').price === 22);
+  check('删掉的菜没被旧数据复活', !Store.dishesOf(pid).some(d => d.name === '卤蛋'));
+
   console.log(fail === 0 ? '\n全部通过 ✅' : `\n${fail} 项失败 ❌`);
   process.exit(fail === 0 ? 0 : 1);
 })().catch(e => { console.error('测试异常:', e); process.exit(1); });
